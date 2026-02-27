@@ -1,0 +1,25 @@
+# Baseline Euler simulation (Nx=128)
+simulation:
+  name: "euler_base"
+  Nx: 128
+  Ny: 128
+  boxSizeX: 1.0
+  boxSizeY: 1.0
+  tEnd: 2.0
+  tOut: 0.01
+  courant_fac: 0.4
+  gamma: 1.6667
+  useSlopeLimiting: true
+
+viscosity:
+  model: "euler"
+  Cs: 0.0
+
+initial_condition:
+  type: "kelvin_helmholtz"
+  w0: 0.1
+  sigma: 0.03535534
+
+io:
+  output_dir: "runs"
+  save_fields: ["rho", "vx", "vy", "P", "omega"]

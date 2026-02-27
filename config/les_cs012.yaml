@@ -1,0 +1,26 @@
+# LES with Smagorinsky Cs=0.12 (Nx=128)
+simulation:
+  name: "les_cs012"
+  Nx: 128
+  Ny: 128
+  boxSizeX: 1.0
+  boxSizeY: 1.0
+  tEnd: 2.0
+  tOut: 0.01
+  courant_fac: 0.4
+  gamma: 1.6667
+  useSlopeLimiting: false
+
+viscosity:
+  model: "smagorinsky"
+  Cs: 0.12
+  Pr_sgs: 0.9
+
+initial_condition:
+  type: "kelvin_helmholtz"
+  w0: 0.1
+  sigma: 0.03535534
+
+io:
+  output_dir: "runs"
+  save_fields: ["rho", "vx", "vy", "P", "omega"]

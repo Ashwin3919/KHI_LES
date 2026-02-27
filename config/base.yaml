@@ -1,0 +1,26 @@
+# Base simulation configuration
+simulation:
+  name: "base"
+  Nx: 128
+  Ny: 128
+  boxSizeX: 1.0
+  boxSizeY: 1.0
+  tEnd: 2.0
+  tOut: 0.01
+  courant_fac: 0.4
+  gamma: 1.6667       # 5/3
+  useSlopeLimiting: false
+
+viscosity:
+  model: "euler"      # "euler" or "smagorinsky"
+  Cs: 0.12            # Smagorinsky constant (only used if model=smagorinsky)
+  Pr_sgs: 0.9         # SGS Prandtl number
+
+initial_condition:
+  type: "kelvin_helmholtz"
+  w0: 0.1
+  sigma: 0.03535534   # 0.05/sqrt(2)
+
+io:
+  output_dir: "runs"
+  save_fields: ["rho", "vx", "vy", "P", "omega"]
