@@ -89,24 +89,32 @@ class LaxFriedrichsFluxes:
         f_en_X    = (en_Xs + P_Xs) * momx_Xs / rho_Xs
         f_en_Y    = (en_Ys + P_Ys) * momy_Ys / rho_Ys
 
-        # ---- Rusanov signal speed (max over all face states) ----
-        C = np.sqrt(g * np.maximum(P_XL, 1e-10) / np.maximum(rho_XL, 1e-10)) + np.abs(vx_XL)
-        C = np.maximum(C, np.sqrt(g * np.maximum(P_XR, 1e-10) / np.maximum(rho_XR, 1e-10)) + np.abs(vx_XR))
-        C = np.maximum(C, np.sqrt(g * np.maximum(P_YL, 1e-10) / np.maximum(rho_YL, 1e-10)) + np.abs(vy_YL))
-        C = np.maximum(C, np.sqrt(g * np.maximum(P_YR, 1e-10) / np.maximum(rho_YR, 1e-10)) + np.abs(vy_YR))
+        # ---- Local Rusanov (Lax-Friedrichs) signal speeds ----
+        # C_X: max wave speed at x-faces, using normal component |vx|.
+        # C_Y: max wave speed at y-faces, using normal component |vy|.
+        # Keeping them separate prevents cross-contamination that would
+        # over-dissipate transverse directions (bug: a single global C
+        # inflates x-face dissipation with |vy| and vice versa).
+        cs_XL = np.sqrt(g * np.maximum(P_XL, 1e-10) / np.maximum(rho_XL, 1e-10))
+        cs_XR = np.sqrt(g * np.maximum(P_XR, 1e-10) / np.maximum(rho_XR, 1e-10))
+        cs_YL = np.sqrt(g * np.maximum(P_YL, 1e-10) / np.maximum(rho_YL, 1e-10))
+        cs_YR = np.sqrt(g * np.maximum(P_YR, 1e-10) / np.maximum(rho_YR, 1e-10))
+
+        C_X = np.maximum(cs_XL + np.abs(vx_XL), cs_XR + np.abs(vx_XR))
+        C_Y = np.maximum(cs_YL + np.abs(vy_YL), cs_YR + np.abs(vy_YR))
 
         # ---- Lax-Friedrichs dissipation ----
         def _en(rho_, vx_, vy_, P_):
             return P_ / (g - 1) + 0.5 * rho_ * (vx_ ** 2 + vy_ ** 2)
 
-        f_rho_X  -= C * 0.5 * (rho_XL - rho_XR)
-        f_rho_Y  -= C * 0.5 * (rho_YL - rho_YR)
-        f_momx_X -= C * 0.5 * (rho_XL * vx_XL - rho_XR * vx_XR)
-        f_momx_Y -= C * 0.5 * (rho_YL * vx_YL - rho_YR * vx_YR)
-        f_momy_X -= C * 0.5 * (rho_XL * vy_XL - rho_XR * vy_XR)
-        f_momy_Y -= C * 0.5 * (rho_YL * vy_YL - rho_YR * vy_YR)
-        f_en_X   -= C * 0.5 * (_en(rho_XL, vx_XL, vy_XL, P_XL) - _en(rho_XR, vx_XR, vy_XR, P_XR))
-        f_en_Y   -= C * 0.5 * (_en(rho_YL, vx_YL, vy_YL, P_YL) - _en(rho_YR, vx_YR, vy_YR, P_YR))
+        f_rho_X  -= C_X * 0.5 * (rho_XL - rho_XR)
+        f_rho_Y  -= C_Y * 0.5 * (rho_YL - rho_YR)
+        f_momx_X -= C_X * 0.5 * (rho_XL * vx_XL - rho_XR * vx_XR)
+        f_momx_Y -= C_Y * 0.5 * (rho_YL * vx_YL - rho_YR * vx_YR)
+        f_momy_X -= C_X * 0.5 * (rho_XL * vy_XL - rho_XR * vy_XR)
+        f_momy_Y -= C_Y * 0.5 * (rho_YL * vy_YL - rho_YR * vy_YR)
+        f_en_X   -= C_X * 0.5 * (_en(rho_XL, vx_XL, vy_XL, P_XL) - _en(rho_XR, vx_XR, vy_XR, P_XR))
+        f_en_Y   -= C_Y * 0.5 * (_en(rho_YL, vx_YL, vy_YL, P_YL) - _en(rho_YR, vx_YR, vy_YR, P_YR))
 
         return {
             "flux_rho_X":  f_rho_X,

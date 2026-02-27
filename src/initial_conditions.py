@@ -7,15 +7,17 @@ Factory pattern allows config-driven instantiation.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import abc
+from dataclasses import dataclass
 from typing import Dict, Tuple, Type
 
 import numpy as np
 
 
-class InitialCondition:
+class InitialCondition(abc.ABC):
     """Abstract base for initial conditions."""
 
+    @abc.abstractmethod
     def get_primitives(
         self, nx: int, ny: int, dx: float, dy: float
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -30,7 +32,6 @@ class InitialCondition:
         Returns:
             Tuple of shape-(nx, ny) arrays: (rho, vx, vy, P).
         """
-        raise NotImplementedError
 
 
 @dataclass

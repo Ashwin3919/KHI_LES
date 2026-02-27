@@ -100,10 +100,14 @@ class SmagorinskyLES(ViscosityModel):
     def _strain_rate(
         self, vx: np.ndarray, vy: np.ndarray, dx: float, dy: float
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Compute strain-rate components and magnitude.
+        """Compute deviatoric strain-rate components and magnitude.
+
+        The diagonal components are traceless (deviatoric):
+            S_xx^dev = ∂vx/∂x − (1/3)∇·v
+            S_yy^dev = ∂vy/∂y − (1/3)∇·v
 
         Returns:
-            (Sxx, Syy, Sxy, |S|)
+            (Sxx, Syy, Sxy, |S|)  all shape (nx, ny).
         """
         vx_gx = (np.roll(vx, _R, 0) - np.roll(vx, _L, 0)) / (2.0 * dx)
         vx_gy = (np.roll(vx, _R, 1) - np.roll(vx, _L, 1)) / (2.0 * dy)
@@ -115,7 +119,7 @@ class SmagorinskyLES(ViscosityModel):
         Syy = vy_gy - div_v / 3.0
         Sxy = 0.5 * (vx_gy + vy_gx)
         S_mag = np.sqrt(2.0 * (Sxx**2 + Syy**2 + 2.0 * Sxy**2))
-        return Sxx, Syy, Sxy, S_mag, vx_gx, vx_gy, vy_gx, vy_gy, div_v
+        return Sxx, Syy, Sxy, S_mag
 
     def get_nu_sgs(
         self,
@@ -127,7 +131,7 @@ class SmagorinskyLES(ViscosityModel):
     ) -> np.ndarray:
         """Compute the Smagorinsky eddy viscosity field."""
         Delta = np.sqrt(dx * dy)
-        _, _, _, S_mag, *_ = self._strain_rate(vx, vy, dx, dy)
+        _, _, _, S_mag = self._strain_rate(vx, vy, dx, dy)
         return (self.Cs * Delta) ** 2 * S_mag
 
     def viscous_fluxes(
@@ -151,51 +155,42 @@ class SmagorinskyLES(ViscosityModel):
             τ_ij = ν_sgs * (S_ij - 1/3 δ_ij ∇·v)  (deviatoric, traceless)
             q_i  = -κ_sgs * ∂_i T  ≈ -κ_sgs * (1/(ρ·c_v)) * ∂_i P
         """
-        Sxx, Syy, Sxy, S_mag, vx_gx, vx_gy, vy_gx, vy_gy, div_v = self._strain_rate(
-            vx, vy, dx, dy
-        )
+        Sxx, Syy, Sxy, S_mag = self._strain_rate(vx, vy, dx, dy)
         Delta = np.sqrt(dx * dy)
         nu_sgs = (self.Cs * Delta) ** 2 * S_mag
 
-        # Deviatoric stress tensor components (traceless by construction)
-        tau_xx = 2.0 * nu_sgs * Sxx   # = nu_sgs*(2*vx_gx - 2/3*div_v)
-        tau_yy = 2.0 * nu_sgs * Syy   # = nu_sgs*(2*vy_gy - 2/3*div_v)
-        tau_xy = 2.0 * nu_sgs * Sxy   # = nu_sgs*(vx_gy + vy_gx)
+        # Deviatoric SGS stress (traceless by construction)
+        tau_xx = 2.0 * nu_sgs * Sxx
+        tau_yy = 2.0 * nu_sgs * Syy
+        tau_xy = 2.0 * nu_sgs * Sxy
 
-        # SGS thermal conductivity (SGS Prandtl number Pr_sgs)
-        # κ_sgs = ρ * ν_sgs * c_p / Pr_sgs   (c_p = γ/(γ-1) for ideal gas)
+        # SGS thermal conductivity: κ_sgs = ρ ν_sgs c_p / Pr_sgs
         kappa_sgs = rho * nu_sgs * gamma / ((gamma - 1.0) * self.Pr_sgs)
 
-        # Temperature gradient (ideal gas: T ~ P/rho)
+        # SGS heat flux (Fourier): q_i = -κ_sgs ∂T/∂x_i
         T = np.maximum(P, 1.0e-10) / np.maximum(rho, 1.0e-10)
-        T_gx = (np.roll(T, _R, 0) - np.roll(T, _L, 0)) / (2.0 * dx)
-        T_gy = (np.roll(T, _R, 1) - np.roll(T, _L, 1)) / (2.0 * dy)
-        qx = -kappa_sgs * T_gx
-        qy = -kappa_sgs * T_gy
+        qx = -kappa_sgs * (np.roll(T, _R, 0) - np.roll(T, _L, 0)) / (2.0 * dx)
+        qy = -kappa_sgs * (np.roll(T, _R, 1) - np.roll(T, _L, 1)) / (2.0 * dy)
 
-        # --- X-face viscous fluxes (face averages of cell-centred tensors) ---
-        # Simple average of cell and right neighbour values as face estimate
-        def face_x(q):
+        # Face averages (arithmetic mean of adjacent cell-centred values)
+        def face_x(q: np.ndarray) -> np.ndarray:
             return 0.5 * (q + np.roll(q, _R, axis=0))
 
-        def face_y(q):
+        def face_y(q: np.ndarray) -> np.ndarray:
             return 0.5 * (q + np.roll(q, _R, axis=1))
 
-        f_momx_X_v = face_x(tau_xx)
-        f_momy_X_v = face_x(tau_xy)
-        f_en_X_v   = face_x(vx * tau_xx + vy * tau_xy - qx)
-
-        f_momx_Y_v = face_y(tau_xy)
-        f_momy_Y_v = face_y(tau_yy)
-        f_en_Y_v   = face_y(vx * tau_xy + vy * tau_yy - qy)
-
+        # Conservative form: F_total = F_inv + F_visc where F_visc = -tau.
+        # The NS momentum equation is ∂_t(ρu_i) + ∂_j(F_inv_ij - τ_ij) = 0,
+        # so the viscous flux correction is F_visc = -τ (not +τ).
+        # Energy flux correction: F_visc_en = -(u·τ) + q  (viscous work removed,
+        # heat flux q_i = -κ ∂T/∂x_i carries energy in the direction of ∇T).
         return {
-            "flux_momx_X": f_momx_X_v,
-            "flux_momy_X": f_momy_X_v,
-            "flux_en_X":   f_en_X_v,
-            "flux_momx_Y": f_momx_Y_v,
-            "flux_momy_Y": f_momy_Y_v,
-            "flux_en_Y":   f_en_Y_v,
+            "flux_momx_X": face_x(-tau_xx),
+            "flux_momy_X": face_x(-tau_xy),
+            "flux_en_X":   face_x(-vx * tau_xx - vy * tau_xy + qx),
+            "flux_momx_Y": face_y(-tau_xy),
+            "flux_momy_Y": face_y(-tau_yy),
+            "flux_en_Y":   face_y(-vx * tau_xy - vy * tau_yy + qy),
         }
 
 
