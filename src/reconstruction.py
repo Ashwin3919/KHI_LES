@@ -1,7 +1,8 @@
 """Linear reconstruction with optional slope limiting for finite-volume scheme.
 
-Implements piecewise-linear MUSCL extrapolation in space and half-step
-prediction in time (Hancock predictor) following Mocz (2016).
+Two extrapolation modes:
+  - ``spatial_extrapolate()``  — purely spatial MUSCL (used by each RK4 stage).
+  - ``extrapolate()``           — Hancock time+space predictor (legacy / 2nd-order).
 """
 from __future__ import annotations
 
@@ -168,6 +169,63 @@ class LinearReconstruction:
         vx_XL,  vx_XR,  vx_YL,  vx_YR  = _face_states(vx_p,  vx_gx,  vx_gy)
         vy_XL,  vy_XR,  vy_YL,  vy_YR  = _face_states(vy_p,  vy_gx,  vy_gy)
         P_XL,   P_XR,   P_YL,   P_YR   = _face_states(P_p,   P_gx,   P_gy)
+
+        return {
+            "rho_XL": rho_XL, "rho_XR": rho_XR,
+            "rho_YL": rho_YL, "rho_YR": rho_YR,
+            "vx_XL":  vx_XL,  "vx_XR":  vx_XR,
+            "vx_YL":  vx_YL,  "vx_YR":  vx_YR,
+            "vy_XL":  vy_XL,  "vy_XR":  vy_XR,
+            "vy_YL":  vy_YL,  "vy_YR":  vy_YR,
+            "P_XL":   P_XL,   "P_XR":   P_XR,
+            "P_YL":   P_YL,   "P_YR":   P_YR,
+        }
+
+    def spatial_extrapolate(
+        self,
+        rho: np.ndarray,
+        vx: np.ndarray,
+        vy: np.ndarray,
+        P: np.ndarray,
+        grads: Dict[str, np.ndarray],
+        dx: float,
+        dy: float,
+    ) -> Dict[str, np.ndarray]:
+        """Purely spatial MUSCL face-state extrapolation (no time predictor).
+
+        This is the reconstruction used at each stage of the RK4 integrator.
+        The Hancock time-predictor is intentionally omitted so that the full
+        time accuracy is provided by the RK4 scheme itself.
+
+        Args:
+            rho, vx, vy, P: Cell-centred primitives at the current RK4 stage.
+            grads: Output of :meth:`gradients`.
+            dx, dy: Grid spacings.
+
+        Returns:
+            Same face-state dict as :meth:`extrapolate` (same keys).
+        """
+        rho_gx = grads["rho_gx"]
+        rho_gy = grads["rho_gy"]
+        vx_gx  = grads["vx_gx"]
+        vx_gy  = grads["vx_gy"]
+        vy_gx  = grads["vy_gx"]
+        vy_gy  = grads["vy_gy"]
+        P_gx   = grads["P_gx"]
+        P_gy   = grads["P_gy"]
+
+        def _face_states(phi, gx, gy):
+            """Return (XL, XR, YL, YR) face states — spatial only."""
+            xr = phi + gx * dx / 2.0
+            xl = np.roll(phi - gx * dx / 2.0, _R, axis=0)
+            yr = phi + gy * dy / 2.0
+            yl = np.roll(phi - gy * dy / 2.0, _R, axis=1)
+            return xl, xr, yl, yr
+
+        rho_XL, rho_XR, rho_YL, rho_YR = _face_states(rho, rho_gx, rho_gy)
+        vx_XL,  vx_XR,  vx_YL,  vx_YR  = _face_states(vx,  vx_gx,  vx_gy)
+        vy_XL,  vy_XR,  vy_YL,  vy_YR  = _face_states(vy,  vy_gx,  vy_gy)
+        P_XL,   P_XR,   P_YL,   P_YR   = _face_states(P,   P_gx,   P_gy)
 
         return {
             "rho_XL": rho_XL, "rho_XR": rho_XR,

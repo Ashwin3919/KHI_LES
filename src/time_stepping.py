@@ -1,11 +1,23 @@
-"""CFL-based adaptive timestep calculator.
+"""CFL-based adaptive timestep calculator and Runge-Kutta 4 integrator.
 
-Supports both pure inviscid (Euler) and LES modes. When LES viscosity is
-present, the viscous stability constraint ν/Δ² is included.
+Runge-Kutta 4 (classical, 4-stage):
+    k1 = L(U^n)
+    k2 = L(U^n + dt/2 · k1)
+    k3 = L(U^n + dt/2 · k2)
+    k4 = L(U^n +  dt  · k3)
+    U^{n+1} = U^n + dt/6 · (k1 + 2·k2 + 2·k3 + k4)
+
+This is 4th-order accurate in time (vs the Hancock predictor which is 2nd
+order).  Each stage computes spatial fluxes from intermediate conserved
+variables, so the spatial scheme order (2nd-order FV) sets the overall order.
+
+References:
+    Gottlieb & Shu (1998) — TVD Runge-Kutta for conservation laws.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable, Dict, Tuple
 
 import numpy as np
 
@@ -18,7 +30,7 @@ class CFLTimeStepper:
     c_s = sqrt(gamma * P / rho) is the local sound speed.
 
     For LES modes an additional viscous stability constraint is imposed:
-        dt_visc = courant_fac * Δ² / (2 * nu_sgs_max)
+        dt_visc = 0.5 * Δ² / nu_sgs_max
     The minimum of dt_inv and dt_visc is returned.
 
     Attributes:
@@ -66,3 +78,87 @@ class CFLTimeStepper:
             return float(min(dt_inv, dt_visc))
 
         return float(dt_inv)
+
+
+# Type alias for the spatial operator L(U) → residual dict.
+# Signature:  L(Mass, Momx, Momy, Energy) → (dMass, dMomx, dMomy, dEnergy)
+SpatialOperator = Callable[
+    [np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+]
+
+
+class RK4Integrator:
+    """Classical 4th-order Runge-Kutta time integrator for conservation laws.
+
+    The scheme treats the conserved-variable update as::
+
+        dU/dt = L(U)
+
+    where L is the spatial operator (flux divergence + viscous terms).
+    Four evaluations of L are made per timestep.
+
+    The integrator is stateless — it holds no arrays; all state lives in
+    the caller (FiniteVolumeSolver).
+
+    Usage::
+
+        integrator = RK4Integrator()
+        U_new = integrator.step(L_operator, U_curr, dt)
+    """
+
+    @staticmethod
+    def step(
+        L: SpatialOperator,
+        Mass:   np.ndarray,
+        Momx:   np.ndarray,
+        Momy:   np.ndarray,
+        Energy: np.ndarray,
+        dt: float,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Advance conserved variables by one RK4 step.
+
+        Args:
+            L:      Spatial operator callable.  Signature:
+                    ``(Mass, Momx, Momy, Energy) → (dM, dMx, dMy, dE)``
+            Mass, Momx, Momy, Energy: Current conserved vars (nx, ny).
+            dt: Timestep.
+
+        Returns:
+            Updated (Mass, Momx, Momy, Energy) arrays.
+        """
+        # Stage 1 — evaluate at t^n
+        k1_m, k1_mx, k1_my, k1_e = L(Mass, Momx, Momy, Energy)
+
+        # Stage 2 — evaluate at t^n + dt/2  (midpoint)
+        k2_m, k2_mx, k2_my, k2_e = L(
+            Mass   + 0.5 * dt * k1_m,
+            Momx   + 0.5 * dt * k1_mx,
+            Momy   + 0.5 * dt * k1_my,
+            Energy + 0.5 * dt * k1_e,
+        )
+
+        # Stage 3 — evaluate at t^n + dt/2  (refined midpoint)
+        k3_m, k3_mx, k3_my, k3_e = L(
+            Mass   + 0.5 * dt * k2_m,
+            Momx   + 0.5 * dt * k2_mx,
+            Momy   + 0.5 * dt * k2_my,
+            Energy + 0.5 * dt * k2_e,
+        )
+
+        # Stage 4 — evaluate at t^n + dt  (end-point)
+        k4_m, k4_mx, k4_my, k4_e = L(
+            Mass   + dt * k3_m,
+            Momx   + dt * k3_mx,
+            Momy   + dt * k3_my,
+            Energy + dt * k3_e,
+        )
+
+        dt6 = dt / 6.0
+        return (
+            Mass   + dt6 * (k1_m  + 2.0 * k2_m  + 2.0 * k3_m  + k4_m),
+            Momx   + dt6 * (k1_mx + 2.0 * k2_mx + 2.0 * k3_mx + k4_mx),
+            Momy   + dt6 * (k1_my + 2.0 * k2_my + 2.0 * k3_my + k4_my),
+            Energy + dt6 * (k1_e  + 2.0 * k2_e  + 2.0 * k3_e  + k4_e),
+        )
+
