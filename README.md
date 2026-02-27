@@ -1,23 +1,18 @@
 # KHI-LES — 2D Compressible Kelvin-Helmholtz Instability with Smagorinsky LES
 
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![Tests](https://img.shields.io/badge/tests-30%20passed-brightgreen)
-![JAX](https://img.shields.io/badge/backend-JAX%20%2F%20XLA-orange)
-![License](https://img.shields.io/badge/license-MIT-lightgrey)
-
 > **Branch guide**
 > | Branch | Back-end | Notes |
 > |---|---|---|
 > | `main` | NumPy | Reference implementation, all physics fixes |
-> | `jax` ← *you are here* | JAX / XLA | Drop-in JAX replacement; `jax.jit` on RK4 advance; GPU/TPU-ready |
+> | `jax` | JAX / XLA | Drop-in JAX replacement; `jax.jit` on RK4 advance; GPU/TPU-ready |
 
-A research-grade finite-volume solver for 2D compressible Kelvin-Helmholtz Instability (KHI) that demonstrates the full turbulence-modelling pipeline: high-fidelity DNS-like reference runs, Large Eddy Simulation (LES) with the Smagorinsky subgrid-scale (SGS) model, quantitative calibration of the Smagorinsky constant `Cs`, and ML-assisted parameter identification.
+A finite-volume solver for 2D compressible Kelvin-Helmholtz Instability (KHI) that demonstrates the full turbulence-modelling pipeline: high-fidelity DNS-like reference runs, Large Eddy Simulation (LES) with the Smagorinsky subgrid-scale (SGS) model, quantitative calibration of the Smagorinsky constant `Cs`, and ML-assisted parameter identification.
 
 ---
 
 ## Physics Overview
 
-The **Kelvin-Helmholtz Instability** arises at the interface between two fluid layers moving in opposite directions. A sinusoidal transverse perturbation seeds the roll-up of vortex filaments, which cascade into a turbulent mixing layer. It is a canonical benchmark for:
+The **Kelvin-Helmholtz Instability** arises at the interface between two fluid layers moving in opposite directions. A sinusoidal transverse perturbation seeds the roll-up of vortex filaments, which cascade into a turbulent mixing layer. It is a benchmark for:
 
 - verifying compressible FV schemes (shock-free but nonlinear),
 - testing SGS models in LES (the shear layer generates a broad inertial subrange), and
@@ -112,7 +107,6 @@ These are added to the **inviscid** fluxes as viscous corrections with the corre
 | 0.17–0.18 | Isotropic turbulence | Lilly (1967) theoretical value for homogeneous turbulence |
 | >0.20 | Over-dissipative | Suppresses instability growth |
 
-For KHI, `Cs ≈ 0.12` is the calibrated optimum: the LES enstrophy `E(t)` tracks the Nx=256 reference within ~10% at `t=2`, whereas the Euler-128 run diverges by >30%.
 
 ---
 
@@ -177,7 +171,7 @@ KHI/
 
 ---
 
-## JAX Back-end (this branch)
+## About JAX Branch
 
 ### Why JAX?
 
