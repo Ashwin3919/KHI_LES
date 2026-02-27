@@ -85,11 +85,42 @@ class KelvinHelmholtzIC(InitialCondition):
         return rho, vx, vy, P
 
 
+@dataclass
+class GaussianAdvectionIC(InitialCondition):
+    """Smooth Gaussian pulse in density for convergence studies.
+
+    Density: rho(x,y) = 1 + exp(-((x-0.5)^2 + (y-0.5)^2) / (2*sigma^2))
+    Velocity: uniform (u0, v0)
+    Pressure: uniform
+    """
+    sigma: float = 0.1
+    u0: float = 1.0
+    v0: float = 0.0
+    P0: float = 10.0
+    gamma: float = 5.0 / 3.0
+
+    def get_primitives(
+        self, nx: int, ny: int, dx: float, dy: float
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        box_x = nx * dx
+        box_y = ny * dy
+        x_vals = jnp.linspace(0.5 * dx, box_x - 0.5 * dx, nx)
+        y_vals = jnp.linspace(0.5 * dy, box_y - 0.5 * dy, ny)
+        Y, X = jnp.meshgrid(y_vals, x_vals)
+
+        rho = 1.0 + jnp.exp(-((X - 0.5)**2 + (Y - 0.5)**2) / (2.0 * self.sigma**2))
+        vx = jnp.full_like(X, self.u0)
+        vy = jnp.full_like(X, self.v0)
+        P = jnp.full_like(X, self.P0)
+        return rho, vx, vy, P
+
+
 class InitialConditionFactory:
     """Construct InitialCondition instances from a config dict."""
 
     _registry: Dict[str, Type[InitialCondition]] = {
         "kelvin_helmholtz": KelvinHelmholtzIC,
+        "gaussian_advection": GaussianAdvectionIC,
     }
 
     @classmethod

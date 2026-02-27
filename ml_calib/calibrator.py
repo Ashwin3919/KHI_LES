@@ -97,13 +97,17 @@ class CsNNRegressor(nn.Module):
 
 
 class Trainer:
-    """Training loop for CsNNRegressor with 80/20 train/val split.
+    """Training loop for CsNNRegressor with 60/20/20 train/val/test split.
+
+    The test set is held out completely — it is only used after training
+    via ``evaluate_test()`` to obtain an unbiased generalisation estimate.
 
     Args:
         model:      CsNNRegressor instance.
         dataset:    CalibrationDataset.
         batch_size: Mini-batch size.
-        val_frac:   Fraction of data used for validation.
+        val_frac:   Fraction of data for validation (used for early stopping).
+        test_frac:  Fraction of data held out for unbiased evaluation.
         seed:       Random seed for reproducibility.
     """
 
@@ -113,16 +117,21 @@ class Trainer:
         dataset: CalibrationDataset,
         batch_size: int = 64,
         val_frac: float = 0.2,
+        test_frac: float = 0.2,
         seed: int = 42,
     ) -> None:
         self.model = model
         self.dataset = dataset
         self.batch_size = batch_size
 
-        n_val  = max(1, int(len(dataset) * val_frac))
-        n_train = len(dataset) - n_val
+        n_total = len(dataset)
+        n_test  = max(1, int(n_total * test_frac))
+        n_val   = max(1, int(n_total * val_frac))
+        n_train = max(1, n_total - n_val - n_test)
         gen = torch.Generator().manual_seed(seed)
-        self.train_ds, self.val_ds = random_split(dataset, [n_train, n_val], generator=gen)
+        self.train_ds, self.val_ds, self.test_ds = random_split(
+            dataset, [n_train, n_val, n_test], generator=gen
+        )
 
     def train(
         self,
@@ -209,3 +218,25 @@ class Trainer:
     def load(self, path: str) -> None:
         """Load model weights from *path*."""
         self.model.load_state_dict(torch.load(path, map_location="cpu"))
+
+    def evaluate_test(self) -> Dict[str, float]:
+        """Evaluate the trained model on the held-out test set.
+
+        This must be called **after** training is complete.  The test set
+        was never used during training or early stopping, so this gives an
+        unbiased estimate of generalisation performance.
+
+        Returns:
+            Dict with 'test_mse' (mean squared error on normalised target)
+            and 'test_rmse' (root mean squared error).
+        """
+        loader = DataLoader(self.test_ds, batch_size=self.batch_size, shuffle=False)
+        criterion = nn.MSELoss()
+        self.model.eval()
+        losses: List[float] = []
+        with torch.no_grad():
+            for X_b, y_b in loader:
+                pred = self.model(X_b).squeeze(-1)
+                losses.append(criterion(pred, y_b).item())
+        test_mse = float(np.mean(losses))
+        return {"test_mse": test_mse, "test_rmse": float(test_mse ** 0.5)}

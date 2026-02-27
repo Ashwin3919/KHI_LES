@@ -7,8 +7,13 @@ from __future__ import annotations
 
 from typing import Optional
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
+
+# Non-interactive backends that have no display loop — plt.pause() is a no-op
+# there and will print backend-specific warnings on some versions.
+_HEADLESS_BACKENDS = frozenset({"agg", "pdf", "svg", "ps", "cairo"})
 
 
 class Plotter:
@@ -51,7 +56,7 @@ class Plotter:
         ax.set_title(title or f"Density  t={t:.3f}")
         ax.axis("off")
         plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-        if not self.headless:
+        if not self.headless and matplotlib.get_backend().lower() not in _HEADLESS_BACKENDS:
             plt.pause(0.001)
         return fig
 
@@ -79,7 +84,7 @@ class Plotter:
         ax.set_title(title or f"Vorticity  t={t:.3f}")
         ax.axis("off")
         plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-        if not self.headless:
+        if not self.headless and matplotlib.get_backend().lower() not in _HEADLESS_BACKENDS:
             plt.pause(0.001)
         return fig
 

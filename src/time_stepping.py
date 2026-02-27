@@ -48,6 +48,17 @@ class CFLTimeStepper:
     dy: float
     gamma: float
 
+    def __post_init__(self) -> None:
+        assert self.dx > 0 and self.dy > 0, (
+            f"Grid spacings must be positive, got dx={self.dx}, dy={self.dy}"
+        )
+        assert 0 < self.courant_fac < 1, (
+            f"CFL must be in (0, 1), got courant_fac={self.courant_fac}"
+        )
+        assert self.gamma > 1.0, (
+            f"Adiabatic index must be > 1, got gamma={self.gamma}"
+        )
+
     def compute_dt(
         self,
         rho: jnp.ndarray,

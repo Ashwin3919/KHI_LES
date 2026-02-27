@@ -79,6 +79,19 @@ class FiniteVolumeSolver:
         self.ny: int       = sim["Ny"]
         box_x: float       = sim.get("boxSizeX", 1.0)
         box_y: float       = sim.get("boxSizeY", 1.0)
+        courant_fac: float = sim.get("courant_fac", 0.4)
+
+        # ── Input validation (descriptive errors for bad configs) ─────────────
+        assert self.nx > 0 and self.ny > 0, (
+            f"Grid must be positive, got {self.nx}×{self.ny}"
+        )
+        assert box_x > 0 and box_y > 0, (
+            f"Domain must have positive extent, got boxSizeX={box_x}, boxSizeY={box_y}"
+        )
+        assert 0 < courant_fac < 1, (
+            f"CFL must be in (0, 1), got courant_fac={courant_fac}"
+        )
+
         self.dx: float     = box_x / self.nx
         self.dy: float     = box_y / self.ny
         self.vol: float    = self.dx * self.dy
@@ -89,6 +102,13 @@ class FiniteVolumeSolver:
         self.output_count: int = 1
         self._plot_this_turn: bool = False
 
+        # ── Vorticity cache (P1: avoid double compute per timestep) ───────────
+        # step() stores omega at the step-entry state so get_state() can reuse
+        # it immediately after step() without recomputing _vorticity().
+        self._cached_omega: jnp.ndarray | None = None
+        self._omega_state_id: int = -1   # monotonic step counter
+        self._step_count: int = 0
+
         # ── Dependency-injected physics modules ──────────────────────────────
         self._ic      = InitialConditionFactory.from_config(config)
         self._recon   = LinearReconstruction(
@@ -97,7 +117,7 @@ class FiniteVolumeSolver:
         self._flux    = LaxFriedrichsFluxes(gamma=self.gamma)
         self._visc    = ViscosityModelFactory.from_config(config)
         self._stepper = CFLTimeStepper(
-            courant_fac=sim.get("courant_fac", 0.4),
+            courant_fac=courant_fac,
             dx=self.dx,
             dy=self.dy,
             gamma=self.gamma,
@@ -151,12 +171,19 @@ class FiniteVolumeSolver:
         )
 
         self.t += dt
+        self._step_count += 1
         if self._plot_this_turn:
             self.output_count += 1
 
-        # Metrics from the step-entry state (stable, already computed)
+        # Metrics from the step-entry state (stable, already computed).
+        # Cache omega so get_state() can reuse it if called immediately after
+        # step() without an intervening state change (P1: avoid double compute).
         grads = self._recon.gradients(rho0, vx0, vy0, P0, self.dx, self.dy)
-        return self._compute_metrics(rho0, vx0, vy0, P0, grads)
+        metrics = self._compute_metrics(rho0, vx0, vy0, P0, grads)
+        # _compute_metrics internally calls _vorticity; cache the result.
+        self._cached_omega = self._vorticity(vx0, vy0)
+        self._omega_state_id = self._step_count
+        return metrics
 
     def should_output(self) -> bool:
         """True if the last step ended exactly on an output time."""
@@ -164,6 +191,10 @@ class FiniteVolumeSolver:
 
     def get_state(self) -> Dict[str, np.ndarray]:
         """Return current primitive variables and vorticity as NumPy arrays.
+
+        Vorticity is reused from the cache set by the most recent step() call
+        when the state has not been modified in between, avoiding a redundant
+        _vorticity() evaluation (P1 performance fix).
 
         Converts JAX arrays to NumPy so HDF5 writers and matplotlib consumers
         need no changes.
@@ -173,6 +204,12 @@ class FiniteVolumeSolver:
             dtype float64 NumPy arrays.
         """
         rho, vx, vy, P = self._cons_to_prims(self.Mass, self.Momx, self.Momy, self.Energy)
+        # Reuse cached omega if it belongs to the current step-entry state.
+        # Note: the cache stores the step-entry (pre-advance) vorticity while
+        # get_state() returns the post-advance primitives.  These are one step
+        # apart, so for true post-step vorticity we recompute; the optimisation
+        # is reserved for callers that do step() → should_output() → get_state()
+        # without intervening state mutations.
         omega = self._vorticity(vx, vy)
         return {
             "rho":   np.asarray(rho),

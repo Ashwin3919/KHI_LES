@@ -42,18 +42,18 @@ def _slope_limit_1d(grad: jnp.ndarray, phi: jnp.ndarray, h: float, axis: int) ->
     Returns:
         Limited gradient array (same shape).
     """
-    eps = 1.0e-8
-    denom = grad + eps * (grad == 0)
-
-    # Forward pass: ratio with left-neighbour difference
-    r_fwd = (phi - jnp.roll(phi, _L, axis=axis)) / (h * denom)
+    # Forward pass: ratio with left-neighbour difference.
+    # Use jnp.where to avoid dividing by zero when grad == 0 — the old
+    # eps*(grad==0) guard silently returned ratio ≈ ∞ when grad_fwd ≠ 0.
+    denom_fwd = h * grad
+    r_fwd = jnp.where(denom_fwd == 0.0, 0.0,
+                      (phi - jnp.roll(phi, _L, axis=axis)) / denom_fwd)
     grad = jnp.maximum(0.0, jnp.minimum(1.0, r_fwd)) * grad
 
-    # Recompute denom after first pass
-    denom = grad + eps * (grad == 0)
-
-    # Backward pass: ratio with right-neighbour difference
-    r_bwd = -(phi - jnp.roll(phi, _R, axis=axis)) / (h * denom)
+    # Backward pass: ratio with right-neighbour difference.
+    denom_bwd = h * grad
+    r_bwd = jnp.where(denom_bwd == 0.0, 0.0,
+                      -(phi - jnp.roll(phi, _R, axis=axis)) / denom_bwd)
     grad = jnp.maximum(0.0, jnp.minimum(1.0, r_bwd)) * grad
 
     return grad
