@@ -7,13 +7,16 @@ dissipation term proportional to the local maximum wave speed:
     F_LF = F*(U_L, U_R) - C/2 * (U_R - U_L)
 
 where C = max(|u_L| + c_L, |u_R| + c_R) is the Rusanov signal speed.
+
+All array operations use JAX (jax.numpy), enabling JIT compilation via
+jax.jit when called from FiniteVolumeSolver._spatial_operator.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Dict
 
-import numpy as np
+import jax.numpy as jnp
 
 
 @dataclass
@@ -27,8 +30,8 @@ class LaxFriedrichsFluxes:
     gamma: float
 
     def inviscid_fluxes(
-        self, face_states: Dict[str, np.ndarray]
-    ) -> Dict[str, np.ndarray]:
+        self, face_states: Dict[str, jnp.ndarray]
+    ) -> Dict[str, jnp.ndarray]:
         """Calculate face fluxes for all conserved quantities.
 
         The face-state naming convention (from reconstruction.py):
@@ -38,7 +41,7 @@ class LaxFriedrichsFluxes:
             cell [i-1] looking rightward, matching cell [i]'s leftward view.
 
         Args:
-            face_states: Dict of shape-(nx,ny) arrays with keys:
+            face_states: Dict of shape-(nx,ny) JAX arrays with keys:
                 rho_XL, rho_XR, rho_YL, rho_YR,
                 vx_XL, ..., vy_..., P_...
 
@@ -92,16 +95,14 @@ class LaxFriedrichsFluxes:
         # ---- Local Rusanov (Lax-Friedrichs) signal speeds ----
         # C_X: max wave speed at x-faces, using normal component |vx|.
         # C_Y: max wave speed at y-faces, using normal component |vy|.
-        # Keeping them separate prevents cross-contamination that would
-        # over-dissipate transverse directions (bug: a single global C
-        # inflates x-face dissipation with |vy| and vice versa).
-        cs_XL = np.sqrt(g * np.maximum(P_XL, 1e-10) / np.maximum(rho_XL, 1e-10))
-        cs_XR = np.sqrt(g * np.maximum(P_XR, 1e-10) / np.maximum(rho_XR, 1e-10))
-        cs_YL = np.sqrt(g * np.maximum(P_YL, 1e-10) / np.maximum(rho_YL, 1e-10))
-        cs_YR = np.sqrt(g * np.maximum(P_YR, 1e-10) / np.maximum(rho_YR, 1e-10))
+        # Keeping them separate prevents cross-face contamination.
+        cs_XL = jnp.sqrt(g * jnp.maximum(P_XL, 1e-10) / jnp.maximum(rho_XL, 1e-10))
+        cs_XR = jnp.sqrt(g * jnp.maximum(P_XR, 1e-10) / jnp.maximum(rho_XR, 1e-10))
+        cs_YL = jnp.sqrt(g * jnp.maximum(P_YL, 1e-10) / jnp.maximum(rho_YL, 1e-10))
+        cs_YR = jnp.sqrt(g * jnp.maximum(P_YR, 1e-10) / jnp.maximum(rho_YR, 1e-10))
 
-        C_X = np.maximum(cs_XL + np.abs(vx_XL), cs_XR + np.abs(vx_XR))
-        C_Y = np.maximum(cs_YL + np.abs(vy_YL), cs_YR + np.abs(vy_YR))
+        C_X = jnp.maximum(cs_XL + jnp.abs(vx_XL), cs_XR + jnp.abs(vx_XR))
+        C_Y = jnp.maximum(cs_YL + jnp.abs(vy_YL), cs_YR + jnp.abs(vy_YR))
 
         # ---- Lax-Friedrichs dissipation ----
         def _en(rho_, vx_, vy_, P_):

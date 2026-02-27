@@ -4,6 +4,7 @@ Each IC class implements the interface:
     get_primitives(nx, ny, dx, dy) -> (rho, vx, vy, P)
 
 Factory pattern allows config-driven instantiation.
+All returned arrays are JAX arrays.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import abc
 from dataclasses import dataclass
 from typing import Dict, Tuple, Type
 
-import numpy as np
+import jax.numpy as jnp
 
 
 class InitialCondition(abc.ABC):
@@ -20,7 +21,7 @@ class InitialCondition(abc.ABC):
     @abc.abstractmethod
     def get_primitives(
         self, nx: int, ny: int, dx: float, dy: float
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Return primitive variables (rho, vx, vy, P) on cell-centred grid.
 
         Args:
@@ -30,7 +31,7 @@ class InitialCondition(abc.ABC):
             dy: Cell width in y.
 
         Returns:
-            Tuple of shape-(nx, ny) arrays: (rho, vx, vy, P).
+            Tuple of shape-(nx, ny) JAX arrays: (rho, vx, vy, P).
         """
 
 
@@ -48,38 +49,38 @@ class KelvinHelmholtzIC(InitialCondition):
     """
 
     w0: float = 0.1
-    sigma: float = 0.05 / np.sqrt(2.0)
+    sigma: float = 0.05 / 2.0 ** 0.5   # 0.05/sqrt(2) — plain float, not jnp scalar
     gamma: float = 5.0 / 3.0
 
     def get_primitives(
         self, nx: int, ny: int, dx: float, dy: float
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Build KHI primitive fields.
 
-        Domain: [0, 1] x [0, 1], periodic BCs (handled by np.roll in solver).
+        Domain: [0, 1] x [0, 1], periodic BCs (handled by jnp.roll in solver).
         """
         box_x = nx * dx
         box_y = ny * dy
 
         # Cell-centred coordinates
-        x_vals = np.linspace(0.5 * dx, box_x - 0.5 * dx, nx)
-        y_vals = np.linspace(0.5 * dy, box_y - 0.5 * dy, ny)
-        Y, X = np.meshgrid(y_vals, x_vals)  # shape (nx, ny)
+        x_vals = jnp.linspace(0.5 * dx, box_x - 0.5 * dx, nx)
+        y_vals = jnp.linspace(0.5 * dy, box_y - 0.5 * dy, ny)
+        Y, X = jnp.meshgrid(y_vals, x_vals)  # shape (nx, ny)
 
         # Density: 2 in |y-0.5| < 0.25, else 1
-        inner = np.abs(Y - 0.5) < 0.25
-        rho = 1.0 + inner.astype(float)
+        inner = jnp.abs(Y - 0.5) < 0.25
+        rho = 1.0 + inner.astype(jnp.float64)
 
         # x-velocity: -0.5 in outer, +0.5 in inner layer
-        vx = -0.5 + inner.astype(float)
+        vx = -0.5 + inner.astype(jnp.float64)
 
         # y-velocity: sinusoidal perturbation near both interfaces
-        gauss1 = np.exp(-((Y - 0.25) ** 2) / (2.0 * self.sigma ** 2))
-        gauss2 = np.exp(-((Y - 0.75) ** 2) / (2.0 * self.sigma ** 2))
-        vy = self.w0 * np.sin(4.0 * np.pi * X) * (gauss1 + gauss2)
+        gauss1 = jnp.exp(-((Y - 0.25) ** 2) / (2.0 * self.sigma ** 2))
+        gauss2 = jnp.exp(-((Y - 0.75) ** 2) / (2.0 * self.sigma ** 2))
+        vy = self.w0 * jnp.sin(4.0 * jnp.pi * X) * (gauss1 + gauss2)
 
         # Pressure: uniform
-        P = np.full_like(X, 2.5)
+        P = jnp.full_like(X, 2.5)
 
         return rho, vx, vy, P
 

@@ -3,29 +3,31 @@
 Two extrapolation modes:
   - ``spatial_extrapolate()``  — purely spatial MUSCL (used by each RK4 stage).
   - ``extrapolate()``           — Hancock time+space predictor (legacy / 2nd-order).
+
+All array operations use JAX (jax.numpy).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Dict, Tuple
 
-import numpy as np
+import jax.numpy as jnp
 
 _R = -1  # roll direction: right (+x / +y)
 _L = 1   # roll direction: left  (-x / -y)
 
 
-def _central_gradient_x(field: np.ndarray, dx: float) -> np.ndarray:
+def _central_gradient_x(field: jnp.ndarray, dx: float) -> jnp.ndarray:
     """Second-order central difference in x (axis=0), periodic BCs."""
-    return (np.roll(field, _R, axis=0) - np.roll(field, _L, axis=0)) / (2.0 * dx)
+    return (jnp.roll(field, _R, axis=0) - jnp.roll(field, _L, axis=0)) / (2.0 * dx)
 
 
-def _central_gradient_y(field: np.ndarray, dy: float) -> np.ndarray:
+def _central_gradient_y(field: jnp.ndarray, dy: float) -> jnp.ndarray:
     """Second-order central difference in y (axis=1), periodic BCs."""
-    return (np.roll(field, _R, axis=1) - np.roll(field, _L, axis=1)) / (2.0 * dy)
+    return (jnp.roll(field, _R, axis=1) - jnp.roll(field, _L, axis=1)) / (2.0 * dy)
 
 
-def _slope_limit_1d(grad: np.ndarray, phi: np.ndarray, h: float, axis: int) -> np.ndarray:
+def _slope_limit_1d(grad: jnp.ndarray, phi: jnp.ndarray, h: float, axis: int) -> jnp.ndarray:
     """Apply minmod-style slope limiter along one axis.
 
     Limits the gradient so that no new extrema are introduced at cell faces.
@@ -44,15 +46,15 @@ def _slope_limit_1d(grad: np.ndarray, phi: np.ndarray, h: float, axis: int) -> n
     denom = grad + eps * (grad == 0)
 
     # Forward pass: ratio with left-neighbour difference
-    r_fwd = (phi - np.roll(phi, _L, axis=axis)) / (h * denom)
-    grad = np.maximum(0.0, np.minimum(1.0, r_fwd)) * grad
+    r_fwd = (phi - jnp.roll(phi, _L, axis=axis)) / (h * denom)
+    grad = jnp.maximum(0.0, jnp.minimum(1.0, r_fwd)) * grad
 
     # Recompute denom after first pass
     denom = grad + eps * (grad == 0)
 
     # Backward pass: ratio with right-neighbour difference
-    r_bwd = -(phi - np.roll(phi, _R, axis=axis)) / (h * denom)
-    grad = np.maximum(0.0, np.minimum(1.0, r_bwd)) * grad
+    r_bwd = -(phi - jnp.roll(phi, _R, axis=axis)) / (h * denom)
+    grad = jnp.maximum(0.0, jnp.minimum(1.0, r_bwd)) * grad
 
     return grad
 
@@ -69,13 +71,13 @@ class LinearReconstruction:
 
     def gradients(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
-        P: np.ndarray,
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
+        P: jnp.ndarray,
         dx: float,
         dy: float,
-    ) -> Dict[str, np.ndarray]:
+    ) -> Dict[str, jnp.ndarray]:
         """Compute cell-centred gradients for all primitive variables.
 
         Args:
@@ -87,7 +89,7 @@ class LinearReconstruction:
                             vy_gx, vy_gy, P_gx, P_gy.
         """
         fields = {"rho": rho, "vx": vx, "vy": vy, "P": P}
-        grads: Dict[str, np.ndarray] = {}
+        grads: Dict[str, jnp.ndarray] = {}
 
         for name, phi in fields.items():
             gx = _central_gradient_x(phi, dx)
@@ -104,20 +106,20 @@ class LinearReconstruction:
 
     def extrapolate(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
-        P: np.ndarray,
-        grads: Dict[str, np.ndarray],
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
+        P: jnp.ndarray,
+        grads: Dict[str, jnp.ndarray],
         dt: float,
         dx: float,
         dy: float,
         gamma: float,
-    ) -> Dict[str, np.ndarray]:
+    ) -> Dict[str, jnp.ndarray]:
         """Time + space extrapolation to cell faces (Hancock predictor).
 
         Computes left (XL, YL) and right (XR, YR) face states for each
-        primitive variable. The 'L' states are shifted by np.roll so they
+        primitive variable. The 'L' states are shifted by jnp.roll so they
         represent the right-side view from the neighbouring cell.
 
         Args:
@@ -160,9 +162,9 @@ class LinearReconstruction:
         def _face_states(phi_p, gx, gy):
             """Return (XL, XR, YL, YR) for a predicted field."""
             xr = phi_p + gx * dx / 2.0
-            xl = np.roll(phi_p - gx * dx / 2.0, _R, axis=0)
+            xl = jnp.roll(phi_p - gx * dx / 2.0, _R, axis=0)
             yr = phi_p + gy * dy / 2.0
-            yl = np.roll(phi_p - gy * dy / 2.0, _R, axis=1)
+            yl = jnp.roll(phi_p - gy * dy / 2.0, _R, axis=1)
             return xl, xr, yl, yr
 
         rho_XL, rho_XR, rho_YL, rho_YR = _face_states(rho_p, rho_gx, rho_gy)
@@ -183,14 +185,14 @@ class LinearReconstruction:
 
     def spatial_extrapolate(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
-        P: np.ndarray,
-        grads: Dict[str, np.ndarray],
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
+        P: jnp.ndarray,
+        grads: Dict[str, jnp.ndarray],
         dx: float,
         dy: float,
-    ) -> Dict[str, np.ndarray]:
+    ) -> Dict[str, jnp.ndarray]:
         """Purely spatial MUSCL face-state extrapolation (no time predictor).
 
         This is the reconstruction used at each stage of the RK4 integrator.
@@ -217,9 +219,9 @@ class LinearReconstruction:
         def _face_states(phi, gx, gy):
             """Return (XL, XR, YL, YR) face states — spatial only."""
             xr = phi + gx * dx / 2.0
-            xl = np.roll(phi - gx * dx / 2.0, _R, axis=0)
+            xl = jnp.roll(phi - gx * dx / 2.0, _R, axis=0)
             yr = phi + gy * dy / 2.0
-            yl = np.roll(phi - gy * dy / 2.0, _R, axis=1)
+            yl = jnp.roll(phi - gy * dy / 2.0, _R, axis=1)
             return xl, xr, yl, yr
 
         rho_XL, rho_XR, rho_YL, rho_YR = _face_states(rho, rho_gx, rho_gy)

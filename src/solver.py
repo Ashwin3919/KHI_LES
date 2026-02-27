@@ -10,9 +10,16 @@ The RK4 scheme evaluates the spatial operator L(U) four times per step:
     k4 = L(U^n + dt   · k3)
     U^{n+1} = U^n + dt/6 · (k1 + 2·k2 + 2·k3 + k4)
 
-The spatial operator reconstructs face states WITHOUT the Hancock
-time-predictor (spatial-only MUSCL), so the full time accuracy comes
-from the RK4 stages, not from the reconstruction.
+JAX back-end
+------------
+All internal arrays are JAX arrays.  The spatial operator and RK4 advance
+are compiled with ``jax.jit`` at construction time so the hot loop runs
+at XLA speed on both CPU and GPU.  The first call triggers compilation
+(≈ one-off cost); subsequent steps execute the cached XLA kernel.
+
+x64 precision is enabled via ``src/__init__`` (jax.config jax_enable_x64).
+``get_state()`` converts JAX arrays to NumPy before returning so that
+HDF5/matplotlib consumers require no changes.
 
 Usage::
     import yaml
@@ -24,13 +31,15 @@ Usage::
     while solver.t < solver.t_end:
         metrics = solver.step()
         if solver.should_output():
-            state = solver.get_state()
+            state = solver.get_state()   # returns numpy arrays
 """
 from __future__ import annotations
 
 from typing import Dict, Tuple
 
-import numpy as np
+import numpy as np          # used only for output conversion in get_state()
+import jax
+import jax.numpy as jnp
 
 from src.initial_conditions import InitialConditionFactory
 from src.reconstruction import LinearReconstruction
@@ -50,6 +59,7 @@ class FiniteVolumeSolver:
     Time integration: RK4 (4th order, 4 spatial-operator evaluations/step).
     Spatial scheme:   MUSCL piecewise-linear + Lax-Friedrichs/Rusanov fluxes.
     SGS model:        Smagorinsky LES or zero (Euler) — config-driven.
+    Back-end:         JAX (jax.numpy) with jax.jit on the inner advance loop.
 
     Attributes:
         nx, ny:   Number of cells in x and y.
@@ -60,7 +70,7 @@ class FiniteVolumeSolver:
         t_end:    Simulation end time.
         t_out:    Output cadence.
         output_count: Index of next output snapshot.
-        Mass, Momx, Momy, Energy: Conserved variable arrays (nx, ny).
+        Mass, Momx, Momy, Energy: Conserved variable arrays (JAX, shape (nx, ny)).
     """
 
     def __init__(self, config: dict) -> None:
@@ -94,11 +104,16 @@ class FiniteVolumeSolver:
         )
         self._rk4 = RK4Integrator()
 
-        # ── Conserved variables ───────────────────────────────────────────────
-        self.Mass:   np.ndarray = np.zeros((self.nx, self.ny))
-        self.Momx:   np.ndarray = np.zeros((self.nx, self.ny))
-        self.Momy:   np.ndarray = np.zeros((self.nx, self.ny))
-        self.Energy: np.ndarray = np.zeros((self.nx, self.ny))
+        # ── Conserved variables (JAX arrays) ─────────────────────────────────
+        self.Mass:   jnp.ndarray = jnp.zeros((self.nx, self.ny))
+        self.Momx:   jnp.ndarray = jnp.zeros((self.nx, self.ny))
+        self.Momy:   jnp.ndarray = jnp.zeros((self.nx, self.ny))
+        self.Energy: jnp.ndarray = jnp.zeros((self.nx, self.ny))
+
+        # ── JIT-compile the RK4 advance (captures dx/dy/gamma via closure) ───
+        # dt is passed as a 0-d JAX array so it is traced (not compiled as a
+        # constant), avoiding recompilation each step as dt changes with CFL.
+        self._jit_advance = jax.jit(self._advance)
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -129,11 +144,10 @@ class FiniteVolumeSolver:
             self._plot_this_turn = True
         dt = max(dt, 1.0e-12)
 
-        # ── 2. RK4 integration ────────────────────────────────────────────────
-        self.Mass, self.Momx, self.Momy, self.Energy = self._rk4.step(
-            self._spatial_operator,
-            self.Mass, self.Momx, self.Momy, self.Energy,
-            dt,
+        # ── 2. JIT-compiled RK4 integration ──────────────────────────────────
+        dt_jax = jnp.array(dt)   # 0-d JAX array → traced by jit (no recompile)
+        self.Mass, self.Momx, self.Momy, self.Energy = self._jit_advance(
+            self.Mass, self.Momx, self.Momy, self.Energy, dt_jax
         )
 
         self.t += dt
@@ -149,24 +163,53 @@ class FiniteVolumeSolver:
         return self._plot_this_turn
 
     def get_state(self) -> Dict[str, np.ndarray]:
-        """Return current primitive variables and vorticity.
+        """Return current primitive variables and vorticity as NumPy arrays.
+
+        Converts JAX arrays to NumPy so HDF5 writers and matplotlib consumers
+        need no changes.
 
         Returns:
-            Dict {'rho', 'vx', 'vy', 'P', 'omega'} each shape (nx, ny).
+            Dict {'rho', 'vx', 'vy', 'P', 'omega'} each shape (nx, ny),
+            dtype float64 NumPy arrays.
         """
         rho, vx, vy, P = self._cons_to_prims(self.Mass, self.Momx, self.Momy, self.Energy)
         omega = self._vorticity(vx, vy)
-        return {"rho": rho, "vx": vx, "vy": vy, "P": P, "omega": omega}
+        return {
+            "rho":   np.asarray(rho),
+            "vx":    np.asarray(vx),
+            "vy":    np.asarray(vy),
+            "P":     np.asarray(P),
+            "omega": np.asarray(omega),
+        }
+
+    # ── JIT target ────────────────────────────────────────────────────────────
+
+    def _advance(
+        self,
+        Mass:   jnp.ndarray,
+        Momx:   jnp.ndarray,
+        Momy:   jnp.ndarray,
+        Energy: jnp.ndarray,
+        dt:     jnp.ndarray,
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """One RK4 advance — target of jax.jit.
+
+        dt must be a 0-d JAX array (not a Python float) so it is treated as
+        a dynamic traced value and the kernel is not recompiled when dt changes.
+        """
+        return self._rk4.step(
+            self._spatial_operator, Mass, Momx, Momy, Energy, dt
+        )
 
     # ── Spatial operator L(U) = -∇·F (called 4× per RK4 step) ───────────────
 
     def _spatial_operator(
         self,
-        Mass:   np.ndarray,
-        Momx:   np.ndarray,
-        Momy:   np.ndarray,
-        Energy: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        Mass:   jnp.ndarray,
+        Momx:   jnp.ndarray,
+        Momy:   jnp.ndarray,
+        Energy: jnp.ndarray,
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Compute the RHS residual for a given conserved state.
 
         This is L(U) = -∇·F_inv + ∇·F_visc.  Called at each RK4 stage.
@@ -197,11 +240,11 @@ class FiniteVolumeSolver:
         fluxes = self._add_fluxes(inv_fluxes, visc_fluxes)
 
         # FV divergence: residual = -(F_{i+1/2} - F_{i-1/2}) / cell_volume
-        def _residual(fX: np.ndarray, fY: np.ndarray) -> np.ndarray:
+        def _residual(fX: jnp.ndarray, fY: jnp.ndarray) -> jnp.ndarray:
             # d/dx term  — multiply by face area dy
-            r = -(fX - np.roll(fX, _L, axis=0)) * self.dy
+            r = -(fX - jnp.roll(fX, _L, axis=0)) * self.dy
             # d/dy term  — multiply by face area dx
-            r -= (fY - np.roll(fY, _L, axis=1)) * self.dx
+            r -= (fY - jnp.roll(fY, _L, axis=1)) * self.dx
             return r  # units: [conserved_var / time]
 
         dMass   = _residual(fluxes["flux_rho_X"],  fluxes["flux_rho_Y"])
@@ -215,16 +258,16 @@ class FiniteVolumeSolver:
 
     def _cons_to_prims(
         self,
-        Mass:   np.ndarray,
-        Momx:   np.ndarray,
-        Momy:   np.ndarray,
-        Energy: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        Mass:   jnp.ndarray,
+        Momx:   jnp.ndarray,
+        Momy:   jnp.ndarray,
+        Energy: jnp.ndarray,
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Recover primitive variables from a conserved-variable state."""
-        rho = np.maximum(Mass / self.vol, 1.0e-10)
+        rho = jnp.maximum(Mass / self.vol, 1.0e-10)
         vx  = Momx / (rho * self.vol)
         vy  = Momy / (rho * self.vol)
-        P   = np.maximum(
+        P   = jnp.maximum(
             (Energy / self.vol - 0.5 * rho * (vx**2 + vy**2)) * (self.gamma - 1.0),
             1.0e-10,
         )
@@ -232,10 +275,10 @@ class FiniteVolumeSolver:
 
     def _prims_to_cons(
         self,
-        rho: np.ndarray,
-        vx:  np.ndarray,
-        vy:  np.ndarray,
-        P:   np.ndarray,
+        rho: jnp.ndarray,
+        vx:  jnp.ndarray,
+        vy:  jnp.ndarray,
+        P:   jnp.ndarray,
     ) -> None:
         """Compute conserved variables from primitives (in-place update)."""
         self.Mass   = rho * self.vol
@@ -245,8 +288,8 @@ class FiniteVolumeSolver:
 
     @staticmethod
     def _add_fluxes(
-        inv: Dict[str, np.ndarray], visc: Dict[str, np.ndarray]
-    ) -> Dict[str, np.ndarray]:
+        inv: Dict[str, jnp.ndarray], visc: Dict[str, jnp.ndarray]
+    ) -> Dict[str, jnp.ndarray]:
         """Combine inviscid and viscous flux dicts."""
         total = dict(inv)
         for key in ("flux_momx_X", "flux_momy_X", "flux_en_X",
@@ -254,19 +297,19 @@ class FiniteVolumeSolver:
             total[key] = inv[key] + visc[key]
         return total
 
-    def _vorticity(self, vx: np.ndarray, vy: np.ndarray) -> np.ndarray:
+    def _vorticity(self, vx: jnp.ndarray, vy: jnp.ndarray) -> jnp.ndarray:
         """Vertical vorticity ω = ∂_x v_y − ∂_y v_x (central differences)."""
-        vy_gx = (np.roll(vy, _R, axis=0) - np.roll(vy, _L, axis=0)) / (2.0 * self.dx)
-        vx_gy = (np.roll(vx, _R, axis=1) - np.roll(vx, _L, axis=1)) / (2.0 * self.dy)
+        vy_gx = (jnp.roll(vy, _R, axis=0) - jnp.roll(vy, _L, axis=0)) / (2.0 * self.dx)
+        vx_gy = (jnp.roll(vx, _R, axis=1) - jnp.roll(vx, _L, axis=1)) / (2.0 * self.dy)
         return vy_gx - vx_gy
 
     def _compute_metrics(
         self,
-        rho: np.ndarray,
-        vx:  np.ndarray,
-        vy:  np.ndarray,
-        P:   np.ndarray,
-        grads: Dict[str, np.ndarray],
+        rho: jnp.ndarray,
+        vx:  jnp.ndarray,
+        vy:  jnp.ndarray,
+        P:   jnp.ndarray,
+        grads: Dict[str, jnp.ndarray],
     ) -> Dict[str, float]:
         """Compute scalar diagnostic metrics."""
         omega = self._vorticity(vx, vy)
@@ -274,12 +317,12 @@ class FiniteVolumeSolver:
         Syy = grads["vy_gy"]
         Sxy = 0.5 * (grads["vx_gy"] + grads["vy_gx"])
         return {
-            "enstrophy":        float(np.sum(omega**2) * self.vol / 2.0),
-            "kinetic_energy":   float(np.sum(rho * (vx**2 + vy**2)) * self.vol / 2.0),
-            "max_vorticity":    float(np.max(np.abs(omega))),
-            "density_variance": float(np.mean((rho - np.mean(rho)) ** 2)),
-            "velocity_range":   float(np.max(vx) - np.min(vx)),
+            "enstrophy":        float(jnp.sum(omega**2) * self.vol / 2.0),
+            "kinetic_energy":   float(jnp.sum(rho * (vx**2 + vy**2)) * self.vol / 2.0),
+            "max_vorticity":    float(jnp.max(jnp.abs(omega))),
+            "density_variance": float(jnp.mean((rho - jnp.mean(rho)) ** 2)),
+            "velocity_range":   float(jnp.max(vx) - jnp.min(vx)),
             "strain_rate_mean": float(
-                np.mean(np.sqrt(2.0 * (Sxx**2 + Syy**2 + 2.0 * Sxy**2)))
+                jnp.mean(jnp.sqrt(2.0 * (Sxx**2 + Syy**2 + 2.0 * Sxy**2)))
             ),
         }

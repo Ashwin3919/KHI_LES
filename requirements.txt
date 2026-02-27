@@ -1,4 +1,6 @@
 numpy>=1.24
+jax>=0.4
+jaxlib>=0.4
 matplotlib>=3.7
 h5py>=3.8
 pyyaml>=6.0

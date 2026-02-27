@@ -15,14 +15,16 @@ Viscous SGS stress (non-viscous: ν_mol = 0):
     τ_ij = ν_sgs * (∂_i v_j + ∂_j v_i - 2/3 δ_ij ∇·v)
 
 Heat flux is also modelled with SGS Prandtl number Pr_sgs ≈ 0.9.
+
+All array operations use JAX (jax.numpy).
 """
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple, Type
+from dataclasses import dataclass
+from typing import Dict, Tuple, Type
 
-import numpy as np
+import jax.numpy as jnp
 
 _R = -1
 _L = 1
@@ -34,26 +36,26 @@ class ViscosityModel(abc.ABC):
     @abc.abstractmethod
     def get_nu_sgs(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
         dx: float,
         dy: float,
-    ) -> np.ndarray:
+    ) -> jnp.ndarray:
         """Return the SGS eddy viscosity field ν_sgs (shape same as rho)."""
 
     @abc.abstractmethod
     def viscous_fluxes(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
-        P: np.ndarray,
-        grads: Dict[str, np.ndarray],
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
+        P: jnp.ndarray,
+        grads: Dict[str, jnp.ndarray],
         dx: float,
         dy: float,
         gamma: float,
-    ) -> Dict[str, np.ndarray]:
+    ) -> Dict[str, jnp.ndarray]:
         """Return viscous flux corrections (zero for Euler model).
 
         Returns a dict with the same keys as LaxFriedrichsFluxes:
@@ -67,11 +69,11 @@ class ViscosityModel(abc.ABC):
 class EulerViscosity(ViscosityModel):
     """Zero viscosity — purely inviscid Euler model."""
 
-    def get_nu_sgs(self, rho, vx, vy, dx, dy) -> np.ndarray:
-        return np.zeros_like(rho)
+    def get_nu_sgs(self, rho, vx, vy, dx, dy) -> jnp.ndarray:
+        return jnp.zeros_like(rho)
 
-    def viscous_fluxes(self, rho, vx, vy, P, grads, dx, dy, gamma) -> Dict[str, np.ndarray]:
-        zero = np.zeros_like(rho)
+    def viscous_fluxes(self, rho, vx, vy, P, grads, dx, dy, gamma) -> Dict[str, jnp.ndarray]:
+        zero = jnp.zeros_like(rho)
         return {
             "flux_momx_X": zero, "flux_momy_X": zero, "flux_en_X": zero,
             "flux_momx_Y": zero, "flux_momy_Y": zero, "flux_en_Y": zero,
@@ -98,8 +100,8 @@ class SmagorinskyLES(ViscosityModel):
     Pr_sgs: float = 0.9
 
     def _strain_rate(
-        self, vx: np.ndarray, vy: np.ndarray, dx: float, dy: float
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        self, vx: jnp.ndarray, vy: jnp.ndarray, dx: float, dy: float
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Compute deviatoric strain-rate components and magnitude.
 
         The diagonal components are traceless (deviatoric):
@@ -109,42 +111,42 @@ class SmagorinskyLES(ViscosityModel):
         Returns:
             (Sxx, Syy, Sxy, |S|)  all shape (nx, ny).
         """
-        vx_gx = (np.roll(vx, _R, 0) - np.roll(vx, _L, 0)) / (2.0 * dx)
-        vx_gy = (np.roll(vx, _R, 1) - np.roll(vx, _L, 1)) / (2.0 * dy)
-        vy_gx = (np.roll(vy, _R, 0) - np.roll(vy, _L, 0)) / (2.0 * dx)
-        vy_gy = (np.roll(vy, _R, 1) - np.roll(vy, _L, 1)) / (2.0 * dy)
+        vx_gx = (jnp.roll(vx, _R, 0) - jnp.roll(vx, _L, 0)) / (2.0 * dx)
+        vx_gy = (jnp.roll(vx, _R, 1) - jnp.roll(vx, _L, 1)) / (2.0 * dy)
+        vy_gx = (jnp.roll(vy, _R, 0) - jnp.roll(vy, _L, 0)) / (2.0 * dx)
+        vy_gy = (jnp.roll(vy, _R, 1) - jnp.roll(vy, _L, 1)) / (2.0 * dy)
         div_v = vx_gx + vy_gy
 
         Sxx = vx_gx - div_v / 3.0
         Syy = vy_gy - div_v / 3.0
         Sxy = 0.5 * (vx_gy + vy_gx)
-        S_mag = np.sqrt(2.0 * (Sxx**2 + Syy**2 + 2.0 * Sxy**2))
+        S_mag = jnp.sqrt(2.0 * (Sxx**2 + Syy**2 + 2.0 * Sxy**2))
         return Sxx, Syy, Sxy, S_mag
 
     def get_nu_sgs(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
         dx: float,
         dy: float,
-    ) -> np.ndarray:
+    ) -> jnp.ndarray:
         """Compute the Smagorinsky eddy viscosity field."""
-        Delta = np.sqrt(dx * dy)
+        Delta = jnp.sqrt(dx * dy)
         _, _, _, S_mag = self._strain_rate(vx, vy, dx, dy)
         return (self.Cs * Delta) ** 2 * S_mag
 
     def viscous_fluxes(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
-        P: np.ndarray,
-        grads: Dict[str, np.ndarray],
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
+        P: jnp.ndarray,
+        grads: Dict[str, jnp.ndarray],
         dx: float,
         dy: float,
         gamma: float,
-    ) -> Dict[str, np.ndarray]:
+    ) -> Dict[str, jnp.ndarray]:
         """Compute SGS viscous flux corrections using Smagorinsky model.
 
         The viscous fluxes are added to the inviscid fluxes computed by
@@ -156,7 +158,7 @@ class SmagorinskyLES(ViscosityModel):
             q_i  = -κ_sgs * ∂_i T  ≈ -κ_sgs * (1/(ρ·c_v)) * ∂_i P
         """
         Sxx, Syy, Sxy, S_mag = self._strain_rate(vx, vy, dx, dy)
-        Delta = np.sqrt(dx * dy)
+        Delta = jnp.sqrt(dx * dy)
         nu_sgs = (self.Cs * Delta) ** 2 * S_mag
 
         # Deviatoric SGS stress (traceless by construction)
@@ -168,16 +170,16 @@ class SmagorinskyLES(ViscosityModel):
         kappa_sgs = rho * nu_sgs * gamma / ((gamma - 1.0) * self.Pr_sgs)
 
         # SGS heat flux (Fourier): q_i = -κ_sgs ∂T/∂x_i
-        T = np.maximum(P, 1.0e-10) / np.maximum(rho, 1.0e-10)
-        qx = -kappa_sgs * (np.roll(T, _R, 0) - np.roll(T, _L, 0)) / (2.0 * dx)
-        qy = -kappa_sgs * (np.roll(T, _R, 1) - np.roll(T, _L, 1)) / (2.0 * dy)
+        T = jnp.maximum(P, 1.0e-10) / jnp.maximum(rho, 1.0e-10)
+        qx = -kappa_sgs * (jnp.roll(T, _R, 0) - jnp.roll(T, _L, 0)) / (2.0 * dx)
+        qy = -kappa_sgs * (jnp.roll(T, _R, 1) - jnp.roll(T, _L, 1)) / (2.0 * dy)
 
         # Face averages (arithmetic mean of adjacent cell-centred values)
-        def face_x(q: np.ndarray) -> np.ndarray:
-            return 0.5 * (q + np.roll(q, _R, axis=0))
+        def face_x(q: jnp.ndarray) -> jnp.ndarray:
+            return 0.5 * (q + jnp.roll(q, _R, axis=0))
 
-        def face_y(q: np.ndarray) -> np.ndarray:
-            return 0.5 * (q + np.roll(q, _R, axis=1))
+        def face_y(q: jnp.ndarray) -> jnp.ndarray:
+            return 0.5 * (q + jnp.roll(q, _R, axis=1))
 
         # Conservative form: F_total = F_inv + F_visc where F_visc = -tau.
         # The NS momentum equation is ∂_t(ρu_i) + ∂_j(F_inv_ij - τ_ij) = 0,

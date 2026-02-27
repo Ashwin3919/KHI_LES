@@ -11,6 +11,9 @@ This is 4th-order accurate in time (vs the Hancock predictor which is 2nd
 order).  Each stage computes spatial fluxes from intermediate conserved
 variables, so the spatial scheme order (2nd-order FV) sets the overall order.
 
+All array operations use JAX (jax.numpy).  The RK4 step function is a
+static method suitable for use as an inner target of jax.jit.
+
 References:
     Gottlieb & Shu (1998) — TVD Runge-Kutta for conservation laws.
 """
@@ -19,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Dict, Tuple
 
-import numpy as np
+import jax.numpy as jnp
 
 
 @dataclass
@@ -47,11 +50,11 @@ class CFLTimeStepper:
 
     def compute_dt(
         self,
-        rho: np.ndarray,
-        vx: np.ndarray,
-        vy: np.ndarray,
-        P: np.ndarray,
-        nu_sgs: np.ndarray | None = None,
+        rho: jnp.ndarray,
+        vx: jnp.ndarray,
+        vy: jnp.ndarray,
+        P: jnp.ndarray,
+        nu_sgs: jnp.ndarray | None = None,
     ) -> float:
         """Compute the CFL-limited timestep.
 
@@ -65,14 +68,15 @@ class CFLTimeStepper:
         Returns:
             Scalar timestep dt > 0.
         """
-        c_s = np.sqrt(self.gamma * np.maximum(P, 1.0e-10) / np.maximum(rho, 1.0e-10))
-        wave_speed = c_s + np.sqrt(vx ** 2 + vy ** 2)
+        c_s = jnp.sqrt(self.gamma * jnp.maximum(P, 1.0e-10) / jnp.maximum(rho, 1.0e-10))
+        wave_speed = c_s + jnp.sqrt(vx ** 2 + vy ** 2)
 
         h_min = min(self.dx, self.dy)
-        dt_inv = self.courant_fac * h_min / np.max(wave_speed)
+        dt_inv = float(self.courant_fac * h_min / jnp.max(wave_speed))
 
-        if nu_sgs is not None and np.any(nu_sgs > 0.0):
-            nu_max = np.max(nu_sgs)
+        # bool() is required: jnp.any() returns a JAX scalar, not a Python bool.
+        if nu_sgs is not None and bool(jnp.any(nu_sgs > 0.0)):
+            nu_max = float(jnp.max(nu_sgs))
             h2 = min(self.dx, self.dy) ** 2
             dt_visc = 0.5 * h2 / (nu_max + 1.0e-30)
             return float(min(dt_inv, dt_visc))
@@ -83,8 +87,8 @@ class CFLTimeStepper:
 # Type alias for the spatial operator L(U) → residual dict.
 # Signature:  L(Mass, Momx, Momy, Energy) → (dMass, dMomx, dMomy, dEnergy)
 SpatialOperator = Callable[
-    [np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-    Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    [jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
+    Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray],
 ]
 
 
@@ -110,12 +114,12 @@ class RK4Integrator:
     @staticmethod
     def step(
         L: SpatialOperator,
-        Mass:   np.ndarray,
-        Momx:   np.ndarray,
-        Momy:   np.ndarray,
-        Energy: np.ndarray,
+        Mass:   jnp.ndarray,
+        Momx:   jnp.ndarray,
+        Momy:   jnp.ndarray,
+        Energy: jnp.ndarray,
         dt: float,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Advance conserved variables by one RK4 step.
 
         Args:
@@ -161,4 +165,3 @@ class RK4Integrator:
             Momy   + dt6 * (k1_my + 2.0 * k2_my + 2.0 * k3_my + k4_my),
             Energy + dt6 * (k1_e  + 2.0 * k2_e  + 2.0 * k3_e  + k4_e),
         )
-
