@@ -103,7 +103,6 @@ The project maintains two distinct backends through branching to isolate the JAX
 
 | Branch | Back-end | Description |
 |---|---|---|
-| `cpu-numba` | NumPy | The reference implementation containing all fundamental physics and numerical methodology verification. |
 | `main` | JAX / XLA | Drop-in replacement utilizing `jax.jit` on the RK4 advance step. Supports CPU, GPU, and TPU execution. |
 
 ### Hardware Acceleration (JAX)
