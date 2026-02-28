@@ -19,3 +19,7 @@ notebooks/.ipynb_checkpoints/
 
 # macOS
 .DS_Store
+.pytest_cache/
+.blog.md
+notes.md
+.env    

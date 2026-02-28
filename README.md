@@ -1,10 +1,12 @@
 # KHI-LES — 2D Compressible Kelvin-Helmholtz Instability with Smagorinsky LES
 
+#Auther: Ashwin Shirke
+
 > **Branch guide**
 > | Branch | Back-end | Notes |
 > |---|---|---|
-> | `main` | NumPy | Reference implementation, all physics fixes |
-> | `jax` | JAX / XLA | Drop-in JAX replacement; `jax.jit` on RK4 advance; GPU/TPU-ready |
+> | `cpu-numba` | NumPy | Reference implementation, all physics fixes |
+> | `main` | JAX / XLA | Drop-in JAX replacement; `jax.jit` on RK4 advance; GPU/TPU-ready |
 
 A finite-volume solver for 2D compressible Kelvin-Helmholtz Instability (KHI) that demonstrates the full turbulence-modelling pipeline: high-fidelity DNS-like reference runs, Large Eddy Simulation (LES) with the Smagorinsky subgrid-scale (SGS) model, quantitative calibration of the Smagorinsky constant `Cs`, and ML-assisted parameter identification.
 
@@ -175,11 +177,11 @@ KHI/
 
 ---
 
-## About JAX Branch
+## About Main Branch (JAX)
 
 ### Why JAX?
 
-| Feature | NumPy (`main`) | JAX (`jax`) |
+| Feature | NumPy (`cpu-numba`) | JAX (`main`) |
 |---|---|---|
 | Execution | Eager, Python-dispatched | XLA-compiled via `jax.jit` |
 | Hardware | CPU only | CPU / GPU / TPU |
