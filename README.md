@@ -99,7 +99,6 @@ make fmt
 
 ## Architecture and Backend
 
-The project maintains two distinct backends through branching to isolate the JAX transition from the fundamental Physics implementation.
 
 | Branch | Back-end | Description |
 |---|---|---|
